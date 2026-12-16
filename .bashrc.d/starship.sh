@@ -1,0 +1,4 @@
+# Fedora sources ~/.bashrc.d/* from ~/.bashrc.
+if [[ $- == *i* ]] && command -v starship >/dev/null; then
+    eval "$(starship init bash)"
+fi

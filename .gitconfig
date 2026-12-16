@@ -1,3 +1,6 @@
 [user]
 	email = igor.levkov@gmail.com
 	name = Igors Levkovs
+
+[push]
+	autoSetupRemote = true
