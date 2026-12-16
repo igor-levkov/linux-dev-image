@@ -24,16 +24,21 @@ if ! $dry_run && [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} || ${XDG_CURRENT_DESKTOP:-}
 fi
 
 repo=$(cd -- "$(dirname -- "$0")" && pwd)
+# DNF splits gpgkey on whitespace, so keep its temporary path free of spaces.
+tmp=/tmp/linux-dev-image.XXXXXXXX
 if ! $dry_run; then
-    tmp=$(mktemp -d)
+    tmp=$(mktemp -d "$tmp")
     trap 'rm -rf -- "$tmp"' EXIT
 fi
 
 # Development tools and shell utilities
 run sudo dnf5 install -y \
-    dnf5-plugins git gh awscli2 podman yq ripgrep ShellCheck \
-    bash-color-prompt bash-completion btop fastfetch fzf tldr \
-    7zip tar unzip wget2-wget man-db nss-tools fontconfig bind-utils bluez-tools traceroute
+    git gh awscli2 podman yq ripgrep ShellCheck \
+    bash-completion btop fastfetch fzf tldr \
+    7zip tar unzip wget2-wget nss-tools bind-utils bluez-tools traceroute
+
+# Fedora's colored Bash prompt. Enable this if you stop using Starship.
+# run sudo dnf5 install -y bash-color-prompt
 
 # VS Code settings and extensions are restored with Settings Sync.
 if $dry_run || [[ ! -f /etc/yum.repos.d/vscode.repo ]]; then
@@ -54,9 +59,10 @@ fi
 
 # The ChatGPT RPM installs its own repository and key for subsequent updates.
 if $dry_run || ! rpm -q --quiet chatgpt; then
+    run cp -- "$repo/keys/chatgpt.asc" "$tmp/chatgpt.asc"
     run sudo dnf5 \
         --repofrompath=chatgpt-install,https://persistent.oaistatic.com/codex-app-prod/linux/rpm/x86_64 \
-        --setopt="chatgpt-install.gpgkey=file://$repo/keys/chatgpt.asc" \
+        --setopt="chatgpt-install.gpgkey=file://$tmp/chatgpt.asc" \
         --setopt=chatgpt-install.gpgcheck=1 --setopt=chatgpt-install.repo_gpgcheck=1 \
         --setopt=chatgpt-install.includepkgs=chatgpt \
         install --from-repo=chatgpt-install chatgpt
@@ -96,8 +102,8 @@ if $dry_run; then
     echo "Download and verify Meslo Nerd Font, install into $font_dir"
 elif [[ ! -f $font_dir/MesloLGMNerdFont-Regular.ttf ]]; then
     curl -fL --retry 3 -o "$tmp/Meslo.zip" \
-        https://github.com/ryanoasis/nerd-fonts/releases/download/v3.4.0/Meslo.zip
-    echo "13b502ac8c2bd9d3161018064560e23cd42b175bb730780a270975265a19ad57  $tmp/Meslo.zip" | sha256sum --check
+        https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/Meslo.zip
+    echo "fb104893ecd8f57e8afacbc0a7086b42657120448d056d6093c728a9afb8e237  $tmp/Meslo.zip" | sha256sum --check
     mkdir -p "$font_dir"
     unzip -oq "$tmp/Meslo.zip" 'MesloLGMNerdFont-*.ttf' -d "$font_dir"
     fc-cache "$font_dir"
@@ -119,6 +125,20 @@ done
 run mkdir -p "$HOME/Pictures/wallpapers"
 run cp -n "$repo"/wallpapers/*.jpg "$HOME/Pictures/wallpapers/"
 
+# Paper falls back to a plain folder. Nautilus handles the XDG sidebar icon.
+run mkdir -p "$HOME/Projects"
+icon=/usr/share/icons/Adwaita/scalable/places/folder-projects.svg
+if $dry_run || [[ -f $icon ]]; then
+    run gio set "$HOME/Projects" metadata::custom-icon "file://$icon"
+fi
+bookmarks="${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/bookmarks"
+if $dry_run; then
+    echo "Bookmark ~/Projects in Nautilus if missing"
+elif [[ ! -f $bookmarks ]] || ! cut -d' ' -f1 "$bookmarks" | grep -Fx "file://$HOME/Projects" >/dev/null; then
+    mkdir -p "${bookmarks%/*}"
+    printf 'file://%s/Projects\n' "$HOME" >> "$bookmarks"
+fi
+
 # Nautilus 51 offers an empty text file when the templates folder is empty.
 run gsettings set org.gnome.nautilus.preferences default-folder-viewer list-view
 run gsettings set org.gnome.nautilus.preferences show-create-link true
@@ -137,10 +157,8 @@ run gsettings set org.gnome.desktop.background picture-uri-dark "file://$HOME/Pi
 run gsettings set org.gnome.shell favorite-apps \
     "['org.gnome.Nautilus.desktop', 'org.mozilla.firefox.desktop', 'google-chrome.desktop', 'chatgpt.desktop', 'kitty.desktop', 'com.microsoft.VSCode.desktop']"
 
-# Blank and lock the screen after 10 minutes. Keep the computer awake on AC.
+# Blank the screen after 10 minutes. Keep the computer awake on AC.
 run gsettings set org.gnome.desktop.session idle-delay 600
-run gsettings set org.gnome.desktop.screensaver lock-enabled true
-run gsettings set org.gnome.desktop.screensaver lock-delay 0
 run gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type nothing
 run gsettings set org.gnome.settings-daemon.plugins.power power-button-action nothing
 
@@ -149,28 +167,12 @@ media_keys=org.gnome.settings-daemon.plugins.media-keys
 run gsettings set org.gnome.desktop.wm.keybindings show-desktop "['<Super>d']"
 run gsettings set "$media_keys" www "['<Super>b']"
 
-# Keep other custom shortcuts, including ones created in GNOME Settings.
-shortcuts="[]"
-if ! $dry_run; then
-    shortcuts=$(gsettings get "$media_keys" custom-keybindings)
-    shortcuts=${shortcuts#@as }
+# Set up Super+T only on a profile with no custom shortcuts.
+if $dry_run || [[ $(gsettings get "$media_keys" custom-keybindings) == *'[]' ]]; then
+    path=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/
+    shortcut="$media_keys.custom-keybinding:$path"
+    run gsettings set "$shortcut" name Terminal
+    run gsettings set "$shortcut" command kitty
+    run gsettings set "$shortcut" binding '<Super>t'
+    run gsettings set "$media_keys" custom-keybindings "['$path']"
 fi
-custom="$media_keys.custom-keybinding"
-while read -r path; do
-    if [[ $(gsettings get "$custom:$path" binding) == "'<Super>t'" ]]; then
-        echo "Keeping existing Super+T shortcut."
-        exit 0
-    fi
-done < <(grep -oE "/[^']+/" <<< "$shortcuts")
-
-prefix=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings
-index=0
-while [[ $shortcuts == *"'$prefix/custom$index/'"* ]]; do
-    ((index += 1))
-done
-path="$prefix/custom$index/"
-run gsettings set "$custom:$path" name Terminal
-run gsettings set "$custom:$path" command kitty
-run gsettings set "$custom:$path" binding '<Super>t'
-entries=${shortcuts:1:-1}
-run gsettings set "$media_keys" custom-keybindings "[${entries:+$entries, }'$path']"

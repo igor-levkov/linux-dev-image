@@ -2,7 +2,8 @@
 # 01 | Fedora 45 Minimal to GNOME on this NVIDIA desktop
 # Run from the console after installing the OS. Updates Fedora, adds GNOME,
 # RPM Fusion, NVIDIA and video codecs, then enables graphical login.
-# Reboot manually when the driver is ready. Continue with 02 inside GNOME.
+# Check the NVIDIA signature and enroll the Secure Boot key per README.
+# Continue with 02 inside GNOME after rebooting.
 set -euo pipefail
 
 dry_run=false
@@ -19,24 +20,29 @@ run() {
 
 run sudo dnf5 upgrade --refresh -y
 
-# GNOME, Wayland, audio and desktop integration
-run sudo dnf5 install -y \
-    dconf gdm gnome-control-center gnome-initial-setup gnome-session-wayland-session \
-    gnome-settings-daemon gnome-shell gnome-software kitty nautilus polkit \
-    NetworkManager mesa-dri-drivers mesa-libEGL pipewire-alsa pipewire-pulseaudio wireplumber \
-    flatpak xdg-desktop-portal-gnome xdg-desktop-portal-gtk xdg-user-dirs xdg-user-dirs-gtk \
-    avahi glib-networking gvfs-fuse gvfs-mtp gvfs-smb librsvg2 localsearch tinysparql \
-    systemd-oomd-defaults tuned-ppd PackageKit-command-not-found PackageKit-gtk3-module
+fedora_packages=(
+    # GNOME, Wayland, audio and desktop integration
+    gdm gnome-control-center gnome-initial-setup gnome-session-wayland-session
+    gnome-shell gnome-software kitty nautilus
+    pipewire-alsa pipewire-pulseaudio wireplumber
+    flatpak xdg-desktop-portal-gnome xdg-desktop-portal-gtk xdg-user-dirs xdg-user-dirs-gtk
+    gvfs-fuse gvfs-mtp gvfs-smb systemd-oomd-defaults tuned-ppd
 
-# Desktop apps, theme and fonts
-run sudo dnf5 install -y \
-    baobab celluloid evince evince-djvu file-roller firefox loupe sushi \
-    gnome-backgrounds gnome-calculator gnome-calendar gnome-clocks \
-    gnome-disk-utility gnome-system-monitor gnome-tweaks paper-icon-theme \
+    # Desktop apps, theme and fonts
+    baobab celluloid file-roller firefox loupe papers sushi
+    gnome-backgrounds gnome-calculator gnome-calendar gnome-clocks
+    gnome-disk-utility gnome-system-monitor gnome-tweaks paper-icon-theme
     langpacks-en google-noto-color-emoji-fonts google-noto-sans-cjk-vf-fonts
 
+    # RPM Fusion keys and Secure Boot tools
+    distribution-gpg-keys akmods mokutil
+)
+run sudo dnf5 install -y "${fedora_packages[@]}"
+
+# Prepare the signing key before akmod-nvidia starts its first build.
+run sudo kmodgenca -a
+
 # Use Fedora's copy of the RPM Fusion keys to verify both release packages.
-run sudo dnf5 install -y distribution-gpg-keys
 for channel in free nonfree; do
     if $dry_run || ! rpm -q --quiet "rpmfusion-$channel-release"; then
         run sudo rpmkeys --import "/usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-$channel-fedora-45"
@@ -50,5 +56,5 @@ run sudo dnf5 install -y libavcodec-freeworld akmod-nvidia
 run sudo systemctl enable gdm.service
 run sudo systemctl set-default graphical.target
 
-echo "Wait for akmods to finish before rebooting. For Secure Boot see /usr/share/doc/akmods/README.secureboot."
+echo "Before rebooting, verify the NVIDIA signature and request MOK enrollment as described in README.md."
 echo "After reboot, sign into GNOME and run ./02-fedora-image.sh."
