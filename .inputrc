@@ -1,6 +1,8 @@
-# Pretify
+$include /etc/inputrc
+
 set colored-stats On
 set colored-completion-prefix On
-
-# Completion settings
-set completion-ignore-case
+set skip-completed-text On
+set completion-ignore-case On
+set show-all-if-ambiguous On
+set show-all-if-unmodified On
