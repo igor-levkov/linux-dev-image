@@ -62,6 +62,33 @@ and write the ISO to a USB drive with Fedora Media Writer. In the installer,
 connect to the internet, select **Fedora Custom Operating System** with no
 additional package groups and create a user with `sudo` access.
 
+### Disk space and LVM
+
+On this PC automatic partitioning gave `/` 15 GiB and left about 206 GiB
+free **inside** the LVM volume group. Both `/home` and `/var` share `/`.
+
+Before updating Fedora, step 01 offers to expand `/` if it uses XFS on
+`fedora/root` (15 GiB or less) and the group has one physical volume,
+one linear logical volume and free space. The prompt shows the current
+and proposed sizes.
+
+Enter `y` or `yes` to grow the volume and filesystem with
+`sudo lvextend -r -l +100%FREE /dev/fedora/root`. This uses **all** free
+space in the group, leaving none for new volumes or snapshots. XFS cannot
+be shrunk in place. Press Enter to continue without resizing. The script
+skips resizing in noninteractive and `--dry-run` sessions.
+
+To inspect the layout manually, run
+
+```bash
+df -h /
+lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS
+sudo vgs
+sudo lvs
+```
+
+### Install the desktop
+
 From the Fedora Minimal console, clone the repository into
 `~/Projects/development/infrastructure`. You can leave the backup drive
 disconnected for this step.
@@ -79,9 +106,11 @@ To preview commands, add `--dry-run` immediately after the script name.
 
 ### NVIDIA and Secure Boot
 
-Keep Secure Boot enabled. Step 01 prepares the akmods signing key before
-the NVIDIA driver build starts. Wait for the build to finish, then check
-the module for the newest installed kernel.
+Keep Secure Boot enabled. Wait for step 01 to finish, even after DNF says
+the driver is installed. The script waits for akmods, checks that the
+newest installed kernel has a signed NVIDIA module and tests the current
+akmods key. A key from an earlier installation can still be enrolled.
+To repeat the checks manually, run
 
 ```bash
 kernel=$(rpm -q kernel-core --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort -V | tail -1)
@@ -90,15 +119,18 @@ modinfo -k "$kernel" -F signer nvidia
 sudo mokutil --test-key /etc/pki/akmods/certs/public_key.der
 ```
 
-If the module is missing or `signer` is empty, check the build and signature
-before rebooting. If `mokutil` reports that the key is not enrolled, request
-enrollment and set a temporary password.
+If the module is missing or `signer` is empty, inspect the build logs in
+`/var/cache/akmods/nvidia/` before rebooting. If `mokutil` reports
+`is not enrolled`, request enrollment and set a temporary password.
 
 ```bash
 sudo mokutil --import /etc/pki/akmods/certs/public_key.der
+sudo mokutil --list-new
 ```
 
-Reboot. If you requested enrollment, select **Enroll MOK → Continue → Yes**,
+If the key is already pending, skip the import. An empty `--list-new`
+means there is no pending request. Reboot with `systemctl reboot`.
+If you requested enrollment, select **Enroll MOK → Continue → Yes**,
 enter the password using the QWERTY layout and select **Reboot**.
 See `/usr/share/doc/akmods/README.secureboot` for details.
 
@@ -110,6 +142,10 @@ sudo mokutil --test-key /etc/pki/akmods/certs/public_key.der
 lsmod | grep '^nvidia'
 ```
 
+If GNOME starts with `nouveau`, check the current key again. A reboot
+alone cannot enroll it. For the fallback log, run
+`journalctl -b -u nvidia-fallback.service`.
+
 ### Development environment
 
 Once the checks pass, run the second script from the repository.
@@ -119,9 +155,11 @@ cd ~/Projects/development/infrastructure/linux-dev-image
 ./02-fedora-image.sh
 ```
 
-Step 02 bookmarks `~/Projects` in Nautilus and uses the Adwaita projects
-icon for that folder while keeping the Paper theme. GNOME 51 supplies the
-sidebar icon for the standard XDG Projects directory.
+Step 02 uses the existing Projects folder from `xdg-user-dir PROJECTS`,
+including localized names such as `~/Проекты`. It applies Paper's green
+flask to the folder and places its bookmark below Documents in Nautilus.
+The sidebar uses the symbolic flask unless a custom override already exists.
+If Projects is missing or points to the home directory, 02 skips this step.
 
 The script keeps existing Git, Readline, Kitty and Starship configurations.
 Fedora 45's default `~/.bashrc` loads the [Starship setup](.bashrc.d/starship.sh)
@@ -193,6 +231,36 @@ completely. Move the existing `sessionstore.jsonlz4`, if any, to a safe place.
 Copy the desired `sessionstore.jsonlz4` from the backup's `firefox/` directory
 into the new profile directory. Start Firefox and use **History → Restore
 Previous Session** if needed. See [Mozilla’s recovery instructions](https://support.mozilla.org/en-US/kb/how-restore-browsing-session-backup).
+
+## Recover from empty DNF5 state files
+
+If DNF5 reports `key "version" not found` under `/usr/lib/sysimage/libdnf5`,
+check all the TOML files. On this PC several were empty, so moving just
+one exposed the next error. Wait for any package operations to finish.
+
+```bash
+sudo ls -lh /usr/lib/sysimage/libdnf5/*.toml
+```
+
+If the reported file is **zero bytes**, move only empty TOML files to a
+backup directory and check DNF5. Leave nonempty files and the transaction
+history in place. For a nonempty file, see `man dnf5-system-state`.
+
+```bash
+(
+    set -e
+    cd /usr/lib/sysimage/libdnf5
+    backup=$(sudo mktemp -d ./backup.XXXXXXXX)
+    sudo find . -maxdepth 1 -type f -name '*.toml' -empty -exec mv -t "$backup" -- {} +
+    dnf5 --cacheonly repoquery --installed dnf5
+    sudo dnf5 check
+)
+```
+
+The query should print the installed DNF5 package. A successful check
+can be silent. [DNF5 regenerates the files](https://dnf5.readthedocs.io/en/latest/misc/system-state.7.html)
+on the next successful transaction. Package installation reasons and
+repository information may be incomplete afterwards.
 
 ## In-place upgrade from Fedora 44 to 45
 

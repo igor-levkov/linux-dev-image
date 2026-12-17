@@ -23,6 +23,10 @@ if ! $dry_run && [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} || ${XDG_CURRENT_DESKTOP:-}
     exit 1
 fi
 
+if ! $dry_run && [[ ! -d /sys/module/nvidia_drm ]]; then
+    echo "Warning: nvidia_drm is not loaded. Check NVIDIA and Secure Boot in README.md." >&2
+fi
+
 repo=$(cd -- "$(dirname -- "$0")" && pwd)
 # DNF splits gpgkey on whitespace, so keep its temporary path free of spaces.
 tmp=/tmp/linux-dev-image.XXXXXXXX
@@ -125,18 +129,36 @@ done
 run mkdir -p "$HOME/Pictures/wallpapers"
 run cp -n "$repo"/wallpapers/*.jpg "$HOME/Pictures/wallpapers/"
 
-# Paper falls back to a plain folder. Nautilus handles the XDG sidebar icon.
-run mkdir -p "$HOME/Projects"
-icon=/usr/share/icons/Adwaita/scalable/places/folder-projects.svg
-if $dry_run || [[ -f $icon ]]; then
-    run gio set "$HOME/Projects" metadata::custom-icon "file://$icon"
-fi
+# Fedora creates the localized Projects folder at login.
+paper=/usr/share/icons/Paper
+sidebar="${XDG_DATA_HOME:-$HOME/.local/share}/icons/Paper/scalable/places/folder-projects-symbolic.svg"
 bookmarks="${XDG_CONFIG_HOME:-$HOME/.config}/gtk-3.0/bookmarks"
 if $dry_run; then
-    echo "Bookmark ~/Projects in Nautilus if missing"
-elif [[ ! -f $bookmarks ]] || ! cut -d' ' -f1 "$bookmarks" | grep -Fx "file://$HOME/Projects" >/dev/null; then
-    mkdir -p "${bookmarks%/*}"
-    printf 'file://%s/Projects\n' "$HOME" >> "$bookmarks"
+    echo "Use Paper flask icons for XDG Projects and place it below Documents in Nautilus"
+    projects=
+else
+    projects=$(xdg-user-dir PROJECTS) || projects=
+fi
+
+if [[ -d $projects && ! $projects -ef $HOME ]]; then
+    gio set "$projects" metadata::custom-icon "file://$paper/512x512/categories/applications-science.png"
+    mkdir -p "${sidebar%/*}" "${bookmarks%/*}"
+    if [[ ! -e $sidebar && ! -L $sidebar ]]; then
+        ln -s "$paper/scalable/categories/applications-science-symbolic.svg" "$sidebar"
+    fi
+
+    # GTK bookmarks use escaped file URIs, including for localized names.
+    folder_uri() { LC_ALL=C gio info -a '' "$1" | sed -n 's/^uri: //p'; }
+    uri=$(folder_uri "$projects")
+    docs=$(folder_uri "$(xdg-user-dir DOCUMENTS)") || docs=
+    [[ -f $bookmarks ]] || touch "$bookmarks"
+    awk -v p="$uri" -v d="$docs" '
+        NR == FNR { if ($1 == p && !entry) entry = $0; next }
+        $1 != p { print }
+        d && $1 == d && !placed { print (entry ? entry : p); placed = 1 }
+        END { if (!placed) print (entry ? entry : p) }
+    ' "$bookmarks" "$bookmarks" > "$tmp/bookmarks"
+    cmp -s "$bookmarks" "$tmp/bookmarks" || gio save "$bookmarks" < "$tmp/bookmarks"
 fi
 
 # Nautilus 51 offers an empty text file when the templates folder is empty.
